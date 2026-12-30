@@ -233,6 +233,9 @@ footer{max-width:1100px;margin:0 auto;padding:0 14px;color:var(--dim);font-size:
  <div class="mbox">
   <h2>Настройки</h2>
   <div class="mrow"><label>IP контроллера DLC-02</label><input type="text" id="sDlcIp"></div>
+  <div class="mrow" style="margin-top:-6px"><label></label>
+   <button class="btn" onclick="findDlc()" style="flex:none">&#128269; Найти DLC-02 в сети</button>
+   <span id="findRes" style="font-size:12px;color:var(--dim)"></span></div>
   <div class="mrow"><label>Modbus порт</label><input type="number" id="sDlcPort" min="1" max="65535"></div>
   <div class="mrow"><label>Slave ID (Unit)</label><input type="number" id="sDlcUnit" min="1" max="255"></div>
   <div class="mrow"><label>Опрос реле, мс</label><input type="number" id="sPoll" min="200" max="60000" step="100"></div>
@@ -477,6 +480,23 @@ function rawDecode(r){
  if(r.status===2)s+='\nОтвет светильника: 0x'+h(r.b[1])+h(r.b[2]);
  return s;
 }
+
+/* ---------- поиск DLC-02 в сети ---------- */
+async function findDlc(){
+ const res=$('#findRes');
+ res.textContent='Сканирую локальную сеть (1-254), это ~3-5 с…';
+ try{
+  const r=await api('/api/findlan',{});
+  if(!r.found.length){
+   res.innerHTML='Порт '+r.port+' в сети '+r.base+'.0/24 никто не слушает. Проверьте: DLC-02 включён и в той же сети, что и ПК?';
+   return;
+  }
+  res.innerHTML=r.found.map(f=>
+   '<div>&bull; '+f.ip+(f.modbus?' — отвечает как Modbus ✓':' (порт '+r.port+' открыт)')+
+   ' <a href="#" onclick="pickIp(\''+f.ip+'\');return false" style="color:var(--acc)">выбрать</a></div>').join('');
+ }catch(e){ res.textContent='Ошибка: '+e.message; }
+}
+function pickIp(ip){ $('#sDlcIp').value=ip; toast('IP подставлен — нажмите «Сохранить»'); }
 
 /* ---------- настройки ---------- */
 async function openSettings(){

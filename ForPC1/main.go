@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -1064,6 +1065,106 @@ func rawHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func subnetOf(ip string) string {
+	parts := strings.Split(ip, ".")
+	if len(parts) != 4 {
+		return ""
+	}
+	for _, p := range parts[:3] {
+		if _, err := strconv.Atoi(p); err != nil || p == "" {
+			return ""
+		}
+	}
+	return strings.Join(parts[:3], ".")
+}
+
+// modbusProbe проверяет, что на открытом порту живёт Modbus TCP-сервер:
+// шлёт FC03 чтение 33001 (0x80E9, как у DLC-02) и смотрит корректность ответа
+func modbusProbe(conn net.Conn) bool {
+	_ = conn.SetDeadline(time.Now().Add(800 * time.Millisecond))
+	req := []byte{0x03, 0x80, 0xE9, 0x00, 0x04}
+	mbap := []byte{0x00, 0x01, 0x00, 0x00, 0x00, byte(len(req) + 1), 0xFF}
+	if _, err := conn.Write(append(mbap, req...)); err != nil {
+		return false
+	}
+	hdr := make([]byte, 7)
+	if _, err := io.ReadFull(conn, hdr); err != nil {
+		return false
+	}
+	rLen := int(hdr[4])<<8 | int(hdr[5])
+	if rLen < 2 || rLen > 250 {
+		return false
+	}
+	body := make([]byte, rLen-1)
+	if _, err := io.ReadFull(conn, body); err != nil {
+		return false
+	}
+	return body[0] == 0x03 && len(body) >= 2
+}
+
+func scanSubnet(base string, port int) []map[string]interface{} {
+	type res struct {
+		ip     string
+		modbus bool
+	}
+	results := make([]res, 254)
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 64)
+	for i := 1; i <= 254; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ip := fmt.Sprintf("%s.%d", base, i)
+			conn, err := net.DialTimeout("tcp",
+				net.JoinHostPort(ip, strconv.Itoa(port)), 500*time.Millisecond)
+			if err != nil {
+				return
+			}
+			modbus := modbusProbe(conn)
+			_ = conn.Close()
+			results[i-1] = res{ip, modbus}
+		}(i)
+	}
+	wg.Wait()
+	out := []map[string]interface{}{}
+	for _, r := range results {
+		if r.ip != "" {
+			out = append(out, map[string]interface{}{
+				"ip": r.ip, "modbus": r.modbus,
+			})
+		}
+	}
+	return out
+}
+
+func findLanHandler(w http.ResponseWriter, r *http.Request) {
+	m := bodyJSON(r)
+	base := str(m, "base")
+	if base == "" {
+		base = subnetOf(localIP())
+	}
+	if base == "" {
+		cfgMu.Lock()
+		base = subnetOf(cfg.DlcIP)
+		cfgMu.Unlock()
+	}
+	if base == "" {
+		base = "192.168.1"
+	}
+	port := cfg.DlcPort
+	if v := num(m, "port", 0); v > 0 && v < 65536 {
+		port = v
+	}
+	fmt.Printf("[FIND] скан %s.1-254 порт %d...\n", base, port)
+	found := scanSubnet(base, port)
+	fmt.Printf("[FIND] найдено: %d\n", len(found))
+	jsonReply(w, map[string]interface{}{
+		"ok": true, "base": base, "port": port, "found": found,
+	})
+}
+
 func rootHandler(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -1171,6 +1272,7 @@ func main() {
 	http.HandleFunc("/api/maskClear", maskClearHandler)
 	http.HandleFunc("/api/name", nameHandler)
 	http.HandleFunc("/api/raw", rawHandler)
+	http.HandleFunc("/api/findlan", findLanHandler)
 	http.HandleFunc("/api/reboot", rebootHandler)
 
 	url := fmt.Sprintf("http://localhost:%d/", cfg.ListenPort)
