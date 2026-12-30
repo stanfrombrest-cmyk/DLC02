@@ -1,0 +1,15 @@
+[Unit]
+Description=DLC-02 Panel (Modbus TCP -> MQTT Home Assistant Discovery)
+Documentation=https://github.com/stanfrombrest-cmyk/DLC02
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/dlc02-panel -config /etc/dlc02-panel/dlc02pc.json
+Restart=always
+RestartSec=5
+# Конфиг и лог пишутся в /etc/dlc02-panel/
+
+[Install]
+WantedBy=multi-user.target
