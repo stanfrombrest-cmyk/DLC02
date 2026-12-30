@@ -240,6 +240,13 @@ footer{max-width:1100px;margin:0 auto;padding:0 14px;color:var(--dim);font-size:
   <div class="mrow"><label>Slave ID (Unit)</label><input type="number" id="sDlcUnit" min="1" max="255"></div>
   <div class="mrow"><label>Опрос реле, мс</label><input type="number" id="sPoll" min="200" max="60000" step="100"></div>
   <div class="mrow"><label>Скан при старте</label><label class="ck"><input type="checkbox" id="sAuto"> автоматически искать светильники</label></div>
+  <div class="msec">Home Assistant (MQTT Discovery). Брокер — обычно IP сервера HA, порт 1883 (аддон «Mosquitto broker»). Сущности создадутся сами: реле K1–K4 (switch), найденные светильники (light с яркостью), группы (light).</div>
+  <div class="mrow"><label>MQTT / автодискавери</label><label class="ck"><input type="checkbox" id="sMqtt"> включить</label></div>
+  <div class="mrow"><label>IP брокера MQTT</label><input type="text" id="sMqttIp" placeholder="IP сервера Home Assistant"></div>
+  <div class="mrow"><label>Порт брокера</label><input type="number" id="sMqttPort" value="1883"></div>
+  <div class="mrow"><label>Логин</label><input type="text" id="sMqttUser" placeholder="пусто, если без логина"></div>
+  <div class="mrow"><label>Пароль</label><input type="password" id="sMqttPass"></div>
+  <div class="mrow"><label>Группы в HA</label><label class="ck"><input type="checkbox" id="sMqttGroups"> создавать light для групп 0–15</label></div>
   <div class="msec">Версия для ПК: настройки хранятся в файле dlc02pc.json рядом с программой. Поля статического IP не используются.</div>
   <div class="mrow"><label>Статический IP</label><label class="ck"><input type="checkbox" id="sStatic"> использовать</label></div>
   <div class="mrow"><label>IP панели</label><input type="text" id="sPIp" placeholder="192.168.1.99"></div>
@@ -508,6 +515,9 @@ function fillSet(c){
  $('#sDlcIp').value=c.dlcIp;$('#sDlcPort').value=c.dlcPort;$('#sDlcUnit').value=c.dlcUnit;
  $('#sPoll').value=c.pollMs;$('#sAuto').checked=c.autoScan;
  $('#sStatic').checked=c.useStatic;$('#sPIp').value=c.panelIp;$('#sPGw').value=c.panelGw;$('#sPMask').value=c.panelMask;
+ const m=c.mqtt||{};
+ $('#sMqtt').checked=m.enabled;$('#sMqttIp').value=m.broker;$('#sMqttPort').value=m.port||1883;
+ $('#sMqttUser').value=m.user||'';$('#sMqttPass').value=m.pass||'';$('#sMqttGroups').checked=m.groups;
 }
 async function saveSettings(){
  const body={
@@ -515,7 +525,9 @@ async function saveSettings(){
   dlcUnit:+$('#sDlcUnit').value||255,pollMs:+$('#sPoll').value||1000,
   autoScan:$('#sAuto').checked?1:0,
   useStatic:$('#sStatic').checked?1:0,
-  panelIp:$('#sPIp').value.trim(),panelGw:$('#sPGw').value.trim(),panelMask:$('#sPMask').value.trim()
+  panelIp:$('#sPIp').value.trim(),panelGw:$('#sPGw').value.trim(),panelMask:$('#sPMask').value.trim(),
+  mqtt:{enabled:$('#sMqtt').checked?1:0,broker:$('#sMqttIp').value.trim(),port:+$('#sMqttPort').value||1883,
+        user:$('#sMqttUser').value.trim(),pass:$('#sMqttPass').value,groups:$('#sMqttGroups').checked?1:0}
  };
  try{
   const r=await api('/api/config',body);

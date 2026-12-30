@@ -43,6 +43,7 @@ type Config struct {
 	AutoScan   bool              `json:"autoScan"`
 	Names      map[string]string `json:"names"`
 	Masks      [2]uint64         `json:"masks"`
+	MQTT       MqttCfg           `json:"mqtt"`
 }
 
 func defaultConfig() Config {
@@ -50,6 +51,7 @@ func defaultConfig() Config {
 		DlcIP: "192.168.1.25", DlcPort: 502, DlcUnit: 255,
 		ListenPort: 8080, PollMs: 1000, AutoScan: true,
 		Names: map[string]string{},
+		MQTT:  defaultMqtt(),
 	}
 }
 
@@ -479,6 +481,7 @@ func scanFinish() {
 	cfg.Masks = masks
 	cfgMu.Unlock()
 	saveConfig()
+	mqttRepublishDiscovery() // обновить сущности в HA (новые/исчезнувшие)
 	fmt.Printf("[SCAN] завершено: A=%d B=%d за %s\n",
 		scanFound[0], scanFound[1], time.Since(scanStart).Round(time.Second))
 }
@@ -567,6 +570,11 @@ func pollLoop() {
 			relayValid = false
 		}
 		stMu.Unlock()
+		if err == nil {
+			for i := 0; i < 4; i++ {
+				mqttPublishRelay(i)
+			}
+		}
 	}
 }
 
@@ -595,6 +603,7 @@ func lampPollLoop() {
 			stMu.Lock()
 			lamps[target/64][target%64] = lampState{val, true}
 			stMu.Unlock()
+			mqttPublishLamp(target / 64, target%64)
 		} else if mb.Online() {
 			stMu.Lock()
 			lamps[target/64][target%64].Valid = false
@@ -752,6 +761,12 @@ func configGetHandler(w http.ResponseWriter, r *http.Request) {
 		"useStatic": false, "panelIp": "", "panelGw": "", "panelMask": "255.255.255.0",
 		"panelIpNow": localIP(),
 		"names":      names,
+		"mqtt": map[string]interface{}{
+			"enabled": cfg.MQTT.Enabled, "broker": cfg.MQTT.Broker,
+			"port": cfg.MQTT.Port, "user": cfg.MQTT.User, "pass": cfg.MQTT.Pass,
+			"groups": cfg.MQTT.Groups,
+			"baseTopic": cfg.MQTT.BaseTopic, "discoveryPrefix": cfg.MQTT.DiscoveryPrefix,
+		},
 	})
 }
 
@@ -771,12 +786,29 @@ func configPostHandler(w http.ResponseWriter, r *http.Request) {
 		cfg.PollMs = v
 	}
 	cfg.AutoScan = num(m, "autoScan", boolToInt(cfg.AutoScan)) != 0
+	if mq, ok := m["mqtt"].(map[string]interface{}); ok {
+		cfg.MQTT.Enabled = num(mq, "enabled", boolToInt(cfg.MQTT.Enabled)) != 0
+		if s := str(mq, "broker"); s != "" {
+			cfg.MQTT.Broker = s
+		}
+		if v := num(mq, "port", 0); v >= 1 && v <= 65535 {
+			cfg.MQTT.Port = v
+		}
+		if s := str(mq, "user"); s != "" {
+			cfg.MQTT.User = s
+		}
+		if s, ok := mq["pass"].(string); ok { // пустой пароль — легально
+			cfg.MQTT.Pass = s
+		}
+		cfg.MQTT.Groups = num(mq, "groups", boolToInt(cfg.MQTT.Groups)) != 0
+	}
 	newIP := cfg.DlcIP
 	cfgMu.Unlock()
 
 	saveConfig()
 	mb.setTarget(newIP, cfg.DlcPort, cfg.DlcUnit)
 	fmt.Printf("[CFG] DLC-02 -> %s:%d unit=%d\n", newIP, cfg.DlcPort, cfg.DlcUnit)
+	mqttApply() // переподключить MQTT, если настройки изменились
 	replyOK(w, true, "")
 }
 
@@ -802,6 +834,7 @@ func lampHandler(w http.ResponseWriter, r *http.Request) {
 		stMu.Lock()
 		lamps[bi][addr] = lampState{byte(level), true}
 		stMu.Unlock()
+		mqttPublishLamp(bi, addr)
 	}
 	replyOK(w, err == nil, errText(err))
 }
@@ -833,6 +866,7 @@ func lampPowerHandler(w http.ResponseWriter, r *http.Request) {
 			stMu.Unlock()
 			lvl = int(val)
 		}
+		mqttPublishLamp(bi, addr)
 	}
 	mOut := map[string]interface{}{"ok": err == nil}
 	if err == nil {
@@ -860,6 +894,7 @@ func relayHandler(w http.ResponseWriter, r *http.Request) {
 		stMu.Lock()
 		relayValid = true
 		stMu.Unlock()
+		mqttPublishRelay(idx)
 	}
 	replyOK(w, err == nil, errText(err))
 }
@@ -881,6 +916,9 @@ func relayAllHandler(w http.ResponseWriter, r *http.Request) {
 		relays = cur
 		relayValid = true
 		stMu.Unlock()
+		for i := 0; i < 4; i++ {
+			mqttPublishRelay(i)
+		}
 	}
 	replyOK(w, err == nil, errText(err))
 }
@@ -1026,6 +1064,10 @@ func nameHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	cfgMu.Unlock()
 	saveConfig()
+	// обновить имя сущности в HA (discovery с новым name)
+	if bi, addr, ok := parseLampKey(key); ok {
+		publishLampDiscovery(bi, addr)
+	}
 	replyOK(w, true, "")
 }
 
@@ -1249,6 +1291,8 @@ func main() {
 	go scanLoop()
 	go pollLoop()
 	go lampPollLoop()
+	go mqttWorker()
+	mqttApply()
 	if cfg.AutoScan {
 		startScan(3)
 	}
